@@ -181,10 +181,12 @@ def cmd_for(mode, prompt):
 
 
 def ollama(model, prompt, num_ctx):
-    body = json.dumps({"model": model, "prompt": prompt, "stream": False,
-                       "options": {"num_ctx": num_ctx, "temperature": 0}}).encode()
+    opts = {"num_ctx": num_ctx, "temperature": 0}
+    if os.environ.get("BENCH_NUM_GPU") not in (None, ""):  # 虚拟机的半虚拟化 GPU 只有约 6 token/s，改用 CPU
+        opts["num_gpu"] = int(os.environ["BENCH_NUM_GPU"])
+    body = json.dumps({"model": model, "prompt": prompt, "stream": False, "options": opts}).encode()
     req = urllib.request.Request("http://127.0.0.1:11434/api/generate", body, {"Content-Type": "application/json"})
-    with urllib.request.urlopen(req, timeout=3600) as r:
+    with urllib.request.urlopen(req, timeout=int(os.environ.get("BENCH_HTTP_TIMEOUT", "3600"))) as r:
         j = json.load(r)
     return j.get("response", ""), {k: j.get(k) for k in ("prompt_eval_count", "eval_count", "total_duration")}
 
@@ -329,7 +331,11 @@ def main():
         pass
     stop.set(); th.join(10); th2.join(10)
     if power:
-        power.send_signal(signal.SIGINT); power.wait(10)
+        power.send_signal(signal.SIGINT)
+        try:
+            power.wait(10)
+        except subprocess.TimeoutExpired:  # 虚拟机里 powermetrics 不响应 SIGINT（B 试跑实测）
+            power.kill(); power.wait(10)
 
     # 后快照
     d1, v1 = S.disk(), S.vm()
@@ -354,6 +360,7 @@ def main():
             "cat_write": catw, "net": net, "dir_growth": {k: dirs1[k] - dirs0[k] for k in dirs0},
             "min_mem_free_pct": peak["min_mem_free_pct"], "max_swap_mb": peak["max_swap_mb"],
             "peak_footprint": peak["max_cat_fp"], "max_local_rss": peak.get("max_local_rss", 0), "parallel": a.parallel, "local_stats": local_stats,
+            "num_gpu_env": os.environ.get("BENCH_NUM_GPU"),
             "outputs": sorted(f for f in os.listdir(work) if f.endswith(".md")),
             "boot_disk": BOOT, "disk_names": sorted(d1), "swapouts_pages": v1.get("Swapouts", 0) - v0.get("Swapouts", 0),
             "swap_used_mb_before": v0.get("swap_used_mb"), "swap_used_mb_after": v1.get("swap_used_mb"),

@@ -19,6 +19,9 @@ on:
         default: false
       runner:
         default: "macos-15"
+      num_gpu:
+        description: "传给 ollama 的 num_gpu；0 = 只用 CPU（虚拟机 GPU 极慢），留空 = 自动"
+        default: "0"
 jobs:
   bench:
     runs-on: ${{ inputs.runner }}
@@ -39,6 +42,7 @@ jobs:
       - name: Bench
         run: |
           cd bench
+          export BENCH_NUM_GPU="${{ inputs.num_gpu }}" BENCH_HTTP_TIMEOUT=14400
           python3 -u b_route.py ${{ inputs.power && '--power' || '' }} ${{ inputs.runs }} 2>&1 | tee ../bench.txt
       - name: Collect
         if: always()
