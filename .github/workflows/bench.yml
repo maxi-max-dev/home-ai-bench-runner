@@ -1,0 +1,59 @@
+name: local-model-bench
+on:
+  workflow_dispatch:
+    inputs:
+      runs:
+        description: "空格分隔，形如 local3b:T3:1 idle:T1:1:120"
+        required: true
+        default: "idle:T1:0:60 local3b:T3:0"
+      models:
+        description: "要拉取的模型，空格分隔"
+        default: "qwen2.5:3b"
+      probe:
+        description: "先跑可测性探测"
+        type: boolean
+        default: true
+      power:
+        description: "尝试用 powermetrics 记功耗"
+        type: boolean
+        default: false
+      runner:
+        default: "macos-15"
+jobs:
+  bench:
+    runs-on: ${{ inputs.runner }}
+    timeout-minutes: 340
+    steps:
+      - uses: actions/checkout@v4
+      - name: Probe
+        if: ${{ inputs.probe }}
+        run: bash bench/probe.sh 2>&1 | tee probe.txt
+      - name: Install ollama
+        run: |
+          brew install ollama
+          (OLLAMA_HOST=127.0.0.1:11434 ollama serve > ollama.log 2>&1 &)
+          for i in $(seq 1 30); do curl -s 127.0.0.1:11434/api/version && break; sleep 2; done
+          ollama --version
+      - name: Pull models
+        run: for m in ${{ inputs.models }}; do ollama pull $m; done; ollama list
+      - name: Bench
+        run: |
+          cd bench
+          python3 -u b_route.py ${{ inputs.power && '--power' || '' }} ${{ inputs.runs }} 2>&1 | tee ../bench.txt
+      - name: Collect
+        if: always()
+        run: |
+          sysctl hw.memsize hw.model; sw_vers > env.txt; sysctl hw.memsize hw.model hw.ncpu >> env.txt
+          grep -iE "inference compute|library=|offload|gpu|metal" ollama.log | head -40 > ollama-compute.txt || true
+          find bench/runs -type d -name docs -prune -exec rm -rf {} + || true
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: bench-${{ github.run_id }}
+          path: |
+            bench/runs
+            probe.txt
+            bench.txt
+            env.txt
+            ollama.log
+            ollama-compute.txt
