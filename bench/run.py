@@ -69,6 +69,7 @@ class Tree:
         self.max_members = 0
         self.net = {}       # pid -> [in0, out0, in, out]
         self.first = True
+        self.fail = set()
 
     def members(self):
         kids, comm, rss = {}, {}, {}
@@ -93,6 +94,7 @@ class Tree:
         for pid in mem:
             r = S.RU()
             if S.lib.proc_pid_rusage(pid, 2, ctypes.byref(r)) != 0:
+                self.fail.add(f"{pid}:{os.path.basename(comm.get(pid, '?'))[:30]}")
                 continue
             k = (pid, r.start_abstime)
             if k not in self.seen:   # 运行前已存在的进程（本地模式的 ollama serve）以首次所见为基线
@@ -100,6 +102,7 @@ class Tree:
                 self.seen[k] = {"comm": os.path.basename(comm.get(pid, "?"))[:40],
                                 "w0": r.diskio_written if pre else 0, "r0": r.diskio_read if pre else 0}
             self.seen[k]["w"], self.seen[k]["r"] = r.diskio_written, r.diskio_read
+            self.seen[k]["comm"] = os.path.basename(comm.get(pid, "?"))[:40]  # 进程 exec 后名字会变（codex 的 node 包装器）
             fp += r.phys_footprint
         self.fp_peak = max(self.fp_peak, fp)
         self.rss_peak = max(self.rss_peak, sum(rss.get(p, 0) for p in mem))
@@ -134,7 +137,8 @@ class Tree:
         for v in self.seen.values():
             by[v["comm"]] = by.get(v["comm"], 0) + max(0, v.get("w", 0) - v["w0"])
         return {"tree_write": w, "tree_read": r, "tree_write_by_comm": dict(sorted(by.items(), key=lambda x: -x[1])[:10]),
-                "tree_procs_seen": len(self.seen), "tree_max_live": self.max_members,
+                "tree_members": [[k[0], v["comm"], max(0, v.get("w", 0) - v["w0"])] for k, v in self.seen.items()],
+                "tree_rusage_fail": sorted(self.fail), "tree_procs_seen": len(self.seen), "tree_max_live": self.max_members,
                 "tree_peak_footprint": self.fp_peak, "tree_peak_rss": self.rss_peak,
                 "tree_net_in": sum(max(0, v[2] - v[0]) for v in self.net.values()),
                 "tree_net_out": sum(max(0, v[3] - v[1]) for v in self.net.values())}
@@ -170,7 +174,9 @@ def cmd_for(mode, prompt):
         return [CLAUDE, "-p", prompt, "--model", "sonnet", "--permission-mode", "acceptEdits",
                 "--allowedTools", "Read", "Glob", "Grep", "Edit", "Write", "Bash(python3:*)", "Bash(ls:*)", "Bash(wc:*)"]
     if mode == "codex":
-        return ["codex", "exec", "--skip-git-repo-check", "-s", "workspace-write", prompt]
+        # 固定模型与推理档（与本机日常派活一致）
+        return ["codex", "exec", "--skip-git-repo-check", "-s", "workspace-write", "-m", "gpt-6.2-sol",
+                "-c", 'model_reasoning_effort="medium"', prompt]
     return None
 
 
