@@ -1,0 +1,53 @@
+name: local-model-matrix
+on:
+  workflow_dispatch:
+    inputs:
+      num_gpu:
+        description: "0 = 只用 CPU（虚拟机半虚拟化 GPU 约 6 token/s）"
+        default: "0"
+jobs:
+  run:
+    runs-on: macos-15
+    timeout-minutes: 355
+    strategy:
+      fail-fast: false
+      max-parallel: 5
+      matrix:
+        mode: [local3b, local7b]
+        task: [T3, T1]
+        rep: [1, 2, 3]
+    steps:
+      - uses: actions/checkout@v4
+      - name: Env
+        run: |
+          sw_vers; sysctl hw.memsize hw.model hw.ncpu machdep.cpu.brand_string; sysctl vm.swapusage
+          df -h /
+      - name: Install ollama
+        run: |
+          brew install ollama
+          (OLLAMA_HOST=127.0.0.1:11434 ollama serve > ollama.log 2>&1 &)
+          for i in $(seq 1 30); do curl -s 127.0.0.1:11434/api/version && break; sleep 2; done
+      - name: Pull model
+        run: |
+          M=${{ matrix.mode == 'local3b' && 'qwen2.5:3b' || 'qwen2.5:7b' }}
+          ollama pull $M; ollama list
+      - name: Bench
+        run: |
+          cd bench
+          export BENCH_NUM_GPU="${{ inputs.num_gpu }}" BENCH_HTTP_TIMEOUT=20000
+          python3 -u b_route.py --gap 30 idle:${{ matrix.task }}:${{ matrix.rep }}:120 ${{ matrix.mode }}:${{ matrix.task }}:${{ matrix.rep }} 2>&1 | tee ../bench.txt
+      - name: Collect
+        if: always()
+        run: |
+          (sw_vers; sysctl hw.memsize hw.model hw.ncpu) > env.txt
+          grep -iE "inference compute|library=|offload|print_timing|GIN" ollama.log | tail -80 > ollama-key.txt || true
+          find bench/runs -type d -name docs -prune -exec rm -rf {} + || true
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: ${{ matrix.mode }}-${{ matrix.task }}-r${{ matrix.rep }}
+          path: |
+            bench/runs
+            bench.txt
+            env.txt
+            ollama-key.txt
